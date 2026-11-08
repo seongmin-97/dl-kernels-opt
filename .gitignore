@@ -1,0 +1,6 @@
+build/
+result/
+docs/
+.vscode/
+CLAUDE.md
+.DS_Store
