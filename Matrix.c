@@ -1,8 +1,11 @@
 #include <string.h>
 #include <stdlib.h>
+
 #include <arm_neon.h>
+#include <omp.h>
 
 #include "Matrix.h"
+#include "Utils.h"
 
 #define MR 4        // micro-kernel row                                         (M_Register)
 #define NR 16       // micro-kernel col                                         (N_Register)
@@ -235,5 +238,71 @@ void matmul_packed(const float* A, const float* B, float* C, size_t M, size_t N,
     }
 
     free(packA);
+    free(packB);
+}
+
+int mamul_ikj_omp(const float* A, const float* B, float* C, size_t M, size_t N, size_t K)
+{
+    // A.shape = M x K, B.shape = K x N
+    // C.shape = M x N
+    memset(C, 0, sizeof(float) * M * N);
+
+    #pragma omp parallel for schedule(runtime)
+    for (int r = 0; r < M; r++)
+    {
+        core_trace_mark();  // record which core this thread is on (output only)
+        for (int k = 0; k < K; k++)
+            for (int c = 0; c < N ; c++)
+                C[r * N + c] += A[r * K + k] * B[k * N + c];
+    }
+
+    return 1;
+}
+
+void matmul_neon_4x16_omp(const float* A, const float* B, float* C, size_t M, size_t N, size_t K)
+{
+    #pragma omp parallel for schedule(runtime)
+    for (size_t r = 0; r < M; r += 4)
+    {
+        core_trace_mark();  // record which core this thread is on (output only)
+        for (size_t c = 0; c < N; c += 16)
+            kernel_4x16(A, B, C, N, K, r, c);
+    }
+}
+
+void matmul_packed_omp(const float* A, const float* B, float* C, size_t M, size_t N, size_t K)
+{
+    float* packB = (float*)malloc(sizeof(float) * KC * NC);
+
+    memset(C, 0, sizeof(float) * M * N);
+
+    for (size_t jc = 0; jc < N; jc += NC)
+    {
+        size_t nc = min_sz(NC, N - jc);
+        for (size_t pc = 0; pc < K; pc += KC)
+        {
+            size_t kc = min_sz(KC, K - pc);
+            pack_B(B, packB, N, pc, jc, kc, nc);
+            
+            #pragma omp parallel
+            {
+                float* packA = (float*)malloc(sizeof(float) * MC * KC);
+
+                #pragma omp for schedule(runtime)
+                for (size_t ic = 0; ic < M; ic += MC)
+                {
+                    core_trace_mark();  // record which core this thread is on (output only)
+                    size_t mc = min_sz(MC, M - ic);
+                    pack_A(A, packA, K, ic, pc, mc, kc); // 이 A 블록은 아래 jr 루프 전체에서 재사용
+
+                    for (size_t jr = 0; jr < nc; jr += NR)
+                        for (size_t ir = 0; ir < mc; ir += MR)
+                            kernel_4x16_packed(&packA[ir * kc], &packB[jr * kc], &C[(ic + ir) * N + jc + jr], N, kc);
+                }
+                free(packA);
+            }
+        }
+    }
+
     free(packB);
 }
