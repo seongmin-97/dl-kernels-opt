@@ -30,18 +30,16 @@ int compare_exact(const float* input1, const float* input2, size_t size)
     return 1;
 }
 
-double max_rel_error(const float* ref, const float* out, size_t size)
+int allclose(const float* out, const float* ref, size_t size, double rtol, double atol)
 {
-    // normwise error: elementwise tolerance breaks on elements that cancel to near zero
-    double maxDiff = 0.0, maxRef = 0.0;
+    // same rule as numpy.allclose(out, ref): |out - ref| <= atol + rtol * |ref| for every element
+    // (atol covers elements that cancel to near zero, where a pure relative check breaks)
     for (size_t i = 0; i < size; i++)
     {
-        double diff = fabs((double)ref[i] - (double)out[i]);
-        if (diff > maxDiff) 
-            maxDiff = diff;
-
-        if (fabs((double)ref[i]) > maxRef) 
-            maxRef = fabs((double)ref[i]);
+        double diff = fabs((double)out[i] - (double)ref[i]);
+        // written as !(<=) so NaN fails, like numpy's default equal_nan=False
+        if (!(diff <= atol + rtol * fabs((double)ref[i])))
+            return 0;
     }
-    return maxRef > 0.0 ? maxDiff / maxRef : maxDiff;
+    return 1;
 }
