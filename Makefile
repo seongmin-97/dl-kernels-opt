@@ -11,7 +11,7 @@ LDLIBS  += -lomp
 
 BUILD   := build
 TARGET  := $(BUILD)/matmul
-SRCS    := main.c Matrix.c Utils.c
+SRCS    := main.c Matrix.c Utils.c Bench.c
 OBJS    := $(SRCS:%.c=$(BUILD)/%.o)
 
 .PHONY: all run clean
@@ -21,7 +21,7 @@ all: $(TARGET)
 $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(BUILD)/%.o: %.c Matrix.h Utils.h | $(BUILD)
+$(BUILD)/%.o: %.c Matrix.h Utils.h Bench.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD):
