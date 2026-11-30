@@ -16,6 +16,7 @@ static double measure_time(Func func, void* arg)
     timespec_get(&start, TIME_UTC);
     func(arg);
     timespec_get(&end, TIME_UTC);
+
     return (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) * 1e-9;
 }
 
@@ -24,32 +25,41 @@ static double process_cpu_time(void)
 {
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
-    return (double)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec)
-         + (double)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1e-6;
+    return (double)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) + (double)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1e-6;
 }
 
-// Best wall time of `repeat` calls. With traceCores, also prints the OpenMP core trace
+// Best time of `repeat` calls: the wall time of each call, or *selfTime when the kernel reports its own.
+// A negative *selfTime means the kernel skipped this shape: returns -1 without repeating.
+// With traceCores, also prints the OpenMP core trace
 // (busy cores = CPU time of all threads / wall time, over all repeats).
-static double measure(Func func, void* arg, const char* label, int repeat, int traceCores)
+static double measure(Func func, void* arg, const char* label, int repeat, int traceCores, const double* selfTime)
 {
     if (repeat < 1)
         repeat = 1;
 
     if (traceCores)
         core_trace_reset();
+
     double cpuStart = process_cpu_time();
 
     double best = 0.0, wallSum = 0.0;
     for (int i = 0; i < repeat; i++)
     {
-        double t = measure_time(func, arg);
-        wallSum += t;
+        double wall = measure_time(func, arg);
+        double t = selfTime ? *selfTime : wall;
+
+        if (t < 0.0)
+            return -1.0;
+
+        wallSum += wall;
+
         if (i == 0 || t < best)
             best = t;
     }
 
     if (traceCores)
         core_trace_print(label, wallSum, process_cpu_time() - cpuStart);
+
     return best;
 }
 
@@ -78,6 +88,7 @@ static int omp_team_size(void)
         #pragma omp single
         team = omp_get_num_threads();
     }
+
     return team;
 }
 
@@ -88,6 +99,7 @@ static void case_free(Case* c)
     free(c->A);
     free(c->B);
     free(c->Cref);
+
     for (size_t i = 0; i < BENCH_MAX_KERNELS; i++)
         free(c->C[i]);
 }
@@ -113,6 +125,7 @@ static int case_init(Case* c, const Experiment* e, Shape s)
         c->C[i] = (float*)calloc(s.M * s.N, sizeof(float));
         ok = c->C[i] != NULL;
     }
+
     if (!ok)
     {
         fprintf(stderr, "bench: allocation failed for %zux%zux%zu\n", s.M, s.N, s.K);
@@ -125,7 +138,7 @@ static int case_init(Case* c, const Experiment* e, Shape s)
 
     if (e->refRun)
     {
-        MatmulArgs ref = { c->A, c->B, c->Cref, s.M, s.N, s.K };
+        MatmulArgs ref = { c->A, c->B, c->Cref, s.M, s.N, s.K, 0.0 };
         e->refRun(&ref);
     }
     return 1;
@@ -147,25 +160,34 @@ static void case_run(Case* c)
         if (!k->isReference)
             memset(out, 0, sizeof(float) * count);
 
-        MatmulArgs args = { c->A, c->B, out, c->s.M, c->s.N, c->s.K };
-        times[i] = measure(k->run, &args, k->label, e->repeat, e->traceCores);
+        MatmulArgs args = { c->A, c->B, out, c->s.M, c->s.N, c->s.K, 0.0 };
+        times[i] = measure(k->run, &args, k->label, e->repeat, e->traceCores, k->selfTimed ? &args.time : NULL);
     }
 
     printf("Precision     : ");
     const char* sep = "";
+
     for (size_t i = 0; i < e->nKernels; i++)
     {
         if (e->kernels[i].isReference)
             continue;
-        int close = allclose(c->C[i], c->Cref, count, c->tol, c->tol);
-        printf("%s%s %s", sep, e->kernels[i].checkName, close ? "OK" : "FAIL");
+
+        const char* result = times[i] < 0.0 ? "SKIP"
+                           : allclose(c->C[i], c->Cref, count, c->tol, c->tol) ? "OK" : "FAIL";
+
+        printf("%s%s %s", sep, e->kernels[i].checkName, result);
         sep = ", ";
     }
+
     printf(" (rtol = atol = %.2e)\n", c->tol);
 
     for (size_t i = 0; i < e->nKernels; i++)
-        printf("Matmul %-7s: %lf seconds, %8.2lf GFLOPS\n",
-               e->kernels[i].label, times[i], c->gflop / times[i]);
+    {
+        if (times[i] < 0.0)
+            printf("Matmul %-7s: skipped (shape not supported)\n", e->kernels[i].label);
+        else
+            printf("Matmul %-7s: %lf seconds, %8.2lf GFLOPS\n", e->kernels[i].label, times[i], c->gflop / times[i]);
+    }
 }
 
 // ---- sweeps ----
@@ -189,6 +211,7 @@ static void sweep_threads(Case* c)
         printf("--------------------------------\n");
         printf("OpenMP threads: %d (requested %d, cores %d), schedule(runtime) = %s, chunk %d\n",
                team, threads, omp_get_num_procs(), omp_schedule_name(kind), chunk);
+
         case_run(c);
     }
 }
@@ -211,12 +234,19 @@ static void sweep_schedules(Case* c)
         printf("--------------------------------\n");
         printf("OpenMP threads: %d, schedule(runtime) = %s, chunk %d (best of %d runs)\n",
                team, omp_schedule_name(kind), chunk, e->repeat);
+
         case_run(c);
     }
 }
 
 void bench_experiment(const Experiment* e)
 {
+    if (e->setup && !e->setup())
+    {
+        fprintf(stderr, "bench: setup failed for mode \"%s\", skipped\n", e->mode);
+        return;
+    }
+
     for (size_t i = 0; i < e->nShapes; i++)
     {
         Shape s = e->shapes[i];
@@ -227,6 +257,7 @@ void bench_experiment(const Experiment* e)
         printf("%s\n", e->banner);
         printf("%sInput 1 = %zux%zu, Input 2 = %zux%zu, Output = %zux%zu\n",
                e->title, s.M, s.K, s.K, s.N, s.M, s.N);
+               
         if (e->printInfo)
             e->printInfo(&s);
 

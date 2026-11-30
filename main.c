@@ -5,6 +5,7 @@
 
 #include "Bench.h"
 #include "Matrix.h"
+#include "gpu_matmul.h"
 
 // Experiment settings only. The measuring / checking / printing lives in Bench.c.
 
@@ -24,20 +25,51 @@ DEFINE_RUN(ikj_omp,       mamul_ikj_omp)
 DEFINE_RUN(neon_4x16_omp, matmul_neon_4x16_omp)
 DEFINE_RUN(packed_omp,    matmul_packed_omp)
 
+// GPU: gpu_matmul returns the GPU execution time (buffer creation and copies excluded),
+// or a negative value when the kernel does not support the shape (reported as skipped)
+#define DEFINE_GPU_RUN(name, kind)                                              \
+    static void run_gpu_##name(void* arg)                                       \
+    {                                                                           \
+        MatmulArgs* a = (MatmulArgs*)arg;                                       \
+        a->time = gpu_matmul(kind, a->A, a->B, a->C, a->M, a->N, a->K);         \
+    }
+
+DEFINE_GPU_RUN(naive,     GPU_NAIVE)
+DEFINE_GPU_RUN(tiled,     GPU_TILED)
+DEFINE_GPU_RUN(regtile,   GPU_REGTILE)
+DEFINE_GPU_RUN(simdgroup, GPU_SIMDGROUP)
+DEFINE_GPU_RUN(mps,       GPU_MPS)
+
+// kernels.metal is read at run time: run the program from the project root
+static int gpu_setup(void)
+{
+    return gpu_init("kernels.metal");
+}
+
 // NEON / Packed (4x16 kernel) assume M % 4 == 0, N % 16 == 0
 static const Kernel serialKernels[] = {
-    { "Navie",  "Naive",     run_naive,     1 },    // reference
-    { "IKJ",    "IKJ",       run_ikj,       0 },
-    { "Tiling", "Tiling",    run_tiling_16, 0 },
-    { "NEON",   "NEON 4x16", run_neon_4x16, 0 },
-    { "Packed", "Packed",    run_packed,    0 },
+    { "Navie",  "Naive",     run_naive,     1, 0 },    // reference
+    { "IKJ",    "IKJ",       run_ikj,       0, 0 },
+    { "Tiling", "Tiling",    run_tiling_16, 0, 0 },
+    { "NEON",   "NEON 4x16", run_neon_4x16, 0, 0 },
+    { "Packed", "Packed",    run_packed,    0, 0 },
 };
 
 // reference: single-thread ikj via refRun (naive is too slow for the large sizes)
 static const Kernel ompKernels[] = {
-    { "IKJ",    "IKJ",       run_ikj_omp,       0 },
-    { "NEON",   "NEON 4x16", run_neon_4x16_omp, 0 },
-    { "Packed", "Packed",    run_packed_omp,    0 },
+    { "IKJ",    "IKJ",       run_ikj_omp,       0, 0 },
+    { "NEON",   "NEON 4x16", run_neon_4x16_omp, 0, 0 },
+    { "Packed", "Packed",    run_packed_omp,    0, 0 },
+};
+
+// reference: single-thread ikj via refRun. selfTimed = 1: GPU time, not the wall time of the call
+// SIMDgrp assumes M, N % 64 == 0 and K % 8 == 0 (skipped otherwise)
+static const Kernel gpuKernels[] = {
+    { "Naive",   "Naive",     run_gpu_naive,     0, 1 },
+    { "Tiled",   "Tiled",     run_gpu_tiled,     0, 1 },
+    { "RegTile", "RegTile",   run_gpu_regtile,   0, 1 },
+    { "SIMDgrp", "SIMDgroup", run_gpu_simdgroup, 0, 1 },
+    { "MPS",     "MPS",       run_gpu_mps,       0, 1 },
 };
 
 // ---- shapes (M, N, K): A = M x K, B = K x N ----
@@ -48,6 +80,10 @@ static const Shape serialShapes[] = {    // sizes from result/SIMDResult.txt
 };
 static const Shape ompShapes[]   = { { 1600, 1600, 1600 }, { 6400, 1600, 1600 }, { 12000, 800, 3200 } };
 static const Shape schedShapes[] = { { 1600, 1600, 1600 }, { 6400, 1600, 1600 } };
+static const Shape gpuShapes[]   = {     // 1000: not a multiple of the 16x16 threadgroup (boundary check)
+    { 160, 160, 160 }, { 1000, 1000, 1000 }, { 1600, 1600, 1600 }, { 2048, 2048, 2048 },
+    { 6400, 1600, 1600 }, { 12000, 800, 3200 },
+};
 
 // ---- OpenMP settings to sweep ----
 
@@ -95,9 +131,18 @@ static const Experiment experiments[] = {
         .threads = 0,                       // all cores (4 P + 6 E): where load balancing matters
         .printInfo = print_iterations,
     },
+    {
+        .mode = "gpu", .inAll = 0,          // run on demand only for now
+        .banner = "================================", .title = "GPU ",
+        .shapes = gpuShapes, .nShapes = ARRAY_SIZE(gpuShapes),
+        .kernels = gpuKernels, .nKernels = ARRAY_SIZE(gpuKernels), .refRun = run_ikj,
+        .repeat = 3,                        // the first call also pays one-time GPU setup, keep the best
+        .sweep = SWEEP_NONE,
+        .setup = gpu_setup,
+    },
 };
 
-// Usage: ./build/matmul [serial | omp | sched | all]   (default: all = serial + omp)
+// Usage: ./build/matmul [serial | omp | sched | gpu | all]   (default: all = serial + omp)
 int main(int argc, char** argv)
 {
     srand((unsigned int)time(NULL));

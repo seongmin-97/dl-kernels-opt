@@ -15,6 +15,7 @@ typedef struct
 {
     float* A; float* B; float* C;
     size_t M; size_t N; size_t K;
+    double time;            // written by self-timed kernels (Kernel.selfTimed)
 } MatmulArgs;
 
 // Wraps a kernel into the void(void*) shape the benchmark calls.
@@ -32,6 +33,8 @@ typedef struct
     const char* checkName;  // name in the "Precision : ..." line
     Func run;
     int isReference;        // 1: its output is the reference the others are checked against
+    int selfTimed;          // 1: run() stores its own time in MatmulArgs.time (e.g. GPU execution time),
+                            //    used instead of the wall time of the whole call
 } Kernel;
 
 typedef struct { size_t M, N, K; } Shape;                   // A = M x K, B = K x N
@@ -64,6 +67,7 @@ typedef struct
     int threads;                                        // SWEEP_SCHEDULES, 0 = all cores
 
     void (*printInfo)(const Shape* s);  // optional extra line after the "Input" line
+    int (*setup)(void);                 // optional, called once before the experiment; returns 0 on failure
 } Experiment;
 
 // One shape of an experiment: inputs, reference, one output buffer per kernel (used inside Bench.c)
