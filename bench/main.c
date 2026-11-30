@@ -40,10 +40,10 @@ DEFINE_GPU_RUN(regtile,   GPU_REGTILE)
 DEFINE_GPU_RUN(simdgroup, GPU_SIMDGROUP)
 DEFINE_GPU_RUN(mps,       GPU_MPS)
 
-// kernels.metal is read at run time: run the program from the project root
+// kernels/gpu/kernels.metal is read at run time: run the program from the project root
 static int gpu_setup(void)
 {
-    return gpu_init("kernels.metal");
+    return gpu_init("kernels/gpu/kernels.metal");
 }
 
 // NEON / Packed (4x16 kernel) assume M % 4 == 0, N % 16 == 0
